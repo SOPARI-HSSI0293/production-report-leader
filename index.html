@@ -64,21 +64,6 @@
         .text-primary { color: var(--primary) !important; }
         .border-primary { border-color: var(--primary) !important; }
 
-        /* Warna baris Progress Planning sesuai status packing_no di db_prod_coil_raw / db_prod_sheet_raw */
-        .plan-row-selesai td { background-color: #93c5fd !important; color: #1e3a8a; }
-        .plan-row-onproses td { background-color: #86efac !important; color: #14532d; }
-
-        /* Tab Progress Planning: header tabel sticky, scroll vertikal dibatasi HANYA di dalam area tabel
-           ini (bukan di halaman utama). max-height TIDAK di-hardcode di sini -- dihitung dinamis lewat
-           JS (adjustProgressTableHeight) supaya selalu pas mengisi sisa tinggi layar, sehingga halaman
-           utama tidak pernah perlu ikut discroll. overflow-x tetap tersedia untuk scroll horizontal. */
-        .progress-scroll-wrap { overflow-y: auto; overflow-x: auto; }
-        .progress-scroll-wrap table thead th {
-            position: sticky; top: 0; z-index: 3; background-color: #f8f9fa;
-            box-shadow: 0 1px 0 #dee2e6; font-weight: 400; font-size: 0.76rem;
-        }
-        .progress-scroll-wrap table thead th:first-child { z-index: 4; }
-
         /* Tab Summary Report & Ton/Jam -- header sticky sama seperti tab lain, HANYA scroll horizontal. */
         .summary-scroll-wrap { overflow-x: auto; }
         .summary-scroll-wrap table thead th {
@@ -129,26 +114,6 @@
     <!-- MAIN CONTENT -->
     <div class="main-content" id="mainContent">
 
-        <div id="tab-history" class="tab-pane d-none">
-            <div class="card shadow-sm border-0">
-                <div class="card-body py-2">
-                    <div class="d-flex justify-content-between align-items-center mb-2 flex-wrap gap-2">
-                        <div class="d-flex align-items-center flex-wrap gap-2">
-                            <h6 class="fw-bold mb-0"><i class="bi bi-kanban"></i> Progress Planning</h6>
-                            <span class="badge bg-primary" id="progressTodayBadge">Hari Ini</span>
-                            <span class="fw-bold small" id="progressTodayDateLabel">-</span>
-                            <span class="text-muted small" id="progressTodayCount">(0 item)</span>
-                            <span class="badge bg-light text-dark border" id="progressShiftBadge">Shift -</span>
-                        </div>
-                        <button class="btn btn-primary btn-sm px-3 shadow-sm" onclick="fetchProgressPlanning()">
-                            <i class="bi bi-arrow-clockwise"></i> Refresh
-                        </button>
-                    </div>
-                    <div class="d-flex flex-wrap gap-2 mb-3" id="progressDeptButtons"></div>
-                    <div id="progressPlanTableWrap"></div>
-                </div>
-            </div>
-        </div>
         <div id="tab-summary" class="tab-pane d-none">
             <div class="card shadow-sm border-0">
                 <div class="card-body py-2">
@@ -243,7 +208,6 @@
     <!-- BOTTOM NAVIGATION -->
     <nav class="bottom-nav">
         <a id="nav-dashboard" class="active" onclick="switchTabById('dashboard', this)"><i class="bi bi-bar-chart-line"></i><span>Dashboard</span></a>
-        <a id="nav-history" onclick="switchTabById('history', this)"><i class="bi bi-kanban"></i><span>Progress</span></a>
         <a id="nav-summary" onclick="switchTabById('summary', this)"><i class="bi bi-graph-up-arrow"></i><span>Summary</span></a>
         <a id="nav-tonhour" onclick="switchTabById('tonhour', this)"><i class="bi bi-speedometer"></i><span>Ton/Jam</span></a>
         <a id="nav-pisau" onclick="switchTabById('pisau', this)"><i class="bi bi-scissors"></i><span>Pisau</span></a>
@@ -289,10 +253,7 @@
     <script>
         const GAS_URL = 'https://script.google.com/macros/s/AKfycbzz7bYvXI6mXU_6p-ujo5doCHU0Qvv-tRHrA9rQas-zC9JO4mmSr9DbLjet8WhbgvKHCA/exec';
 
-        // Versi Leader: TANPA LOGIN. sessionLine dibiarkan string kosong -- cuma dipakai sebagai
-        // default awal pemilihan departemen di Progress Planning (lihat initProgressPlanning), aman
-        // kalau kosong (otomatis fallback ke departemen pertama di daftar).
-        let sessionLine = '';
+        // Versi Leader: TANPA LOGIN.
 
         // Ganti tab aktif + panggil fetch data tab itu. Versi Leader cuma py 3 tab (semuanya berdiri
         // sendiri, tidak butuh topHeader/pageTitle Production Report), jadi fungsinya jauh lebih ringkas.
@@ -302,7 +263,6 @@
             document.querySelectorAll('.bottom-nav a').forEach(el => el.classList.remove('active'));
             if (navEl) navEl.classList.add('active');
 
-            if (tabId === 'history') initProgressPlanning();
             if (tabId === 'summary') initSummaryReport();
             if (tabId === 'tonhour') initTonHourReport();
             if (tabId === 'pisau') initKontrolPisau();
@@ -322,7 +282,7 @@
             return `${hariList[d.getDay()]}, ${d.getDate()} ${bulanList[d.getMonth()]} ${d.getFullYear()}`;
         }
 
-        // Dipakai Progress Planning (badge Shift) & Summary/Dashboard (default rentang tanggal = hari ini)
+        // Dipakai Summary/Dashboard (default rentang tanggal = hari ini)
         function getShiftDateInfo() {
             const now = new Date();
             const hour = now.getHours();
@@ -341,127 +301,6 @@
         function getTodayISO() {
             return getShiftDateInfo().date;
         }
-
-        function getCurrentShiftGuess() {
-            return getShiftDateInfo().shift;
-        }
-
-        const PROGRESS_DEPARTMENTS = [
-            'Slitter 1', 'Slitter 2', 'Slitter 3', 'Mini Slitter 1', 'Mini Slitter 2', 'EMBOSS',
-            'Leveler', 'Mini Leveler 1', 'Mini Leveler 2', 'Mini Leveler 3',
-            'Square Shear 1', 'Square Shear 2', 'Square Shear 3'
-        ];
-        let progressSelectedDept = null;
-
-        function initProgressPlanning() {
-            const wrap = document.getElementById('progressDeptButtons');
-            if (!wrap.dataset.built) {
-                wrap.innerHTML = PROGRESS_DEPARTMENTS.map(d => `
-                    <button type="button" class="btn btn-outline-primary btn-sm progress-dept-btn" data-dept="${escHtml(d)}" onclick="selectProgressDept('${escHtml(d)}')">${escHtml(d)}</button>
-                `).join('');
-                wrap.dataset.built = '1';
-            }
-            document.getElementById('progressShiftBadge').innerText = `Shift ${getCurrentShiftGuess()}`;
-
-            // Default: kalau Lokasi Kerja login adalah salah satu departemen produksi, langsung pilih itu.
-            if (!progressSelectedDept) {
-                progressSelectedDept = PROGRESS_DEPARTMENTS.includes(sessionLine) ? sessionLine : PROGRESS_DEPARTMENTS[0];
-            }
-            selectProgressDept(progressSelectedDept);
-        }
-
-        function selectProgressDept(dept) {
-            progressSelectedDept = dept;
-            document.querySelectorAll('.progress-dept-btn').forEach(btn => {
-                btn.classList.toggle('btn-primary', btn.dataset.dept === dept);
-                btn.classList.toggle('btn-outline-primary', btn.dataset.dept !== dept);
-            });
-            fetchProgressPlanning();
-        }
-
-        function fetchProgressPlanning() {
-            if (!progressSelectedDept) return;
-            document.getElementById('progressShiftBadge').innerText = `Shift ${getCurrentShiftGuess()}`;
-            document.getElementById('progressPlanTableWrap').innerHTML = `<div class="text-center text-secondary py-4"><div class="spinner-border spinner-border-sm text-primary mb-2"></div><br>Memuat data...</div>`;
-
-            fetch(GAS_URL, {
-                method: 'POST',
-                body: JSON.stringify({ action: 'getProgressPlanning', departemen: progressSelectedDept })
-            })
-            .then(res => res.text())
-            .then(text => {
-                try {
-                    const res = JSON.parse(text);
-                    if (res.status === 'success') {
-                        document.getElementById('progressTodayDateLabel').innerText = formatTanggalIndo(res.date);
-                        document.getElementById('progressTodayCount').innerText = `(${(res.data || []).length} item)`;
-                        renderProgressTable(res.columns || [], res.data || []);
-                    } else {
-                        document.getElementById('progressPlanTableWrap').innerHTML = `<div class="alert alert-danger mb-0">${escHtml(res.message || 'Gagal memuat data.')}</div>`;
-                    }
-                } catch (e) {
-                    document.getElementById('progressPlanTableWrap').innerHTML = `<div class="alert alert-danger mb-0">Gagal memproses respon server: ${escHtml(e.message)}</div>`;
-                }
-            })
-            .catch(() => {
-                document.getElementById('progressPlanTableWrap').innerHTML = `<div class="alert alert-danger mb-0">Gagal terhubung ke server.</div>`;
-            });
-        }
-
-        function renderProgressTable(columns, rows) {
-            const el = document.getElementById('progressPlanTableWrap');
-            const headCells = columns.map(c => `<th class="text-nowrap">${escHtml(c)}</th>`).join('');
-            // Urutkan berdasarkan SEQNo. (numerik, ascending) sebelum ditampilkan
-            const sortedRows = (rows || []).slice().sort((a, b) => {
-                const na = parseFloat(a['SEQNo.']);
-                const nb = parseFloat(b['SEQNo.']);
-                if (isNaN(na) && isNaN(nb)) return 0;
-                if (isNaN(na)) return 1;
-                if (isNaN(nb)) return -1;
-                return na - nb;
-            });
-            let rowsHTML;
-            if (!sortedRows.length) {
-                rowsHTML = `<tr><td colspan="${columns.length}" class="text-center text-muted py-3">Belum ada Plan untuk departemen & tanggal ini.</td></tr>`;
-            } else {
-                rowsHTML = sortedRows.map(r => {
-                    const cells = columns.map(c => `<td class="text-nowrap">${escHtml(r[c])}</td>`).join('');
-                    const rowClass = r.status_proses === 'selesai' ? 'plan-row-selesai' : (r.status_proses === 'on_proses' ? 'plan-row-onproses' : '');
-                    return `<tr class="${rowClass}">${cells}</tr>`;
-                }).join('');
-            }
-            el.innerHTML = `
-                <div class="table-responsive progress-scroll-wrap">
-                    <table class="table table-bordered align-middle table-sm mb-0">
-                        <thead class="table-light">
-                            <tr>
-                                ${headCells}
-                            </tr>
-                        </thead>
-                        <tbody>${rowsHTML}</tbody>
-                    </table>
-                </div>`;
-            adjustProgressTableHeight();
-        }
-
-        // Hitung ulang max-height area scroll tabel Progress supaya selalu pas mengisi sisa ruang layar
-        // (dari posisi tabel sampai bottom nav), sehingga HALAMAN UTAMA tidak pernah perlu ikut discroll
-        // -- yang discroll cuma isi tabelnya saja. Dipanggil ulang tiap kali tabel dirender & saat resize.
-        function adjustProgressTableHeight() {
-            const wrap = document.querySelector('#progressPlanTableWrap .progress-scroll-wrap');
-            if (!wrap) return;
-            const navEl = document.querySelector('.bottom-nav');
-            const navHeight = navEl ? navEl.offsetHeight : 64;
-            const buffer = 16; // jarak aman di bawah tabel sebelum bottom nav
-            const top = wrap.getBoundingClientRect().top;
-            const available = window.innerHeight - top - navHeight - buffer;
-            wrap.style.maxHeight = Math.max(220, Math.round(available)) + 'px';
-        }
-
-        window.addEventListener('resize', () => {
-            const historyTab = document.getElementById('tab-history');
-            if (historyTab && !historyTab.classList.contains('d-none')) adjustProgressTableHeight();
-        });
 
         // ================== TAB: SUMMARY REPORT ==================
         // Ringkasan Total Coil/Skid & Berat per Departemen (per Shift), untuk rentang tanggal yang bisa
@@ -1170,7 +1009,7 @@
 
 
         // Tidak ada login -- begitu halaman terbuka, langsung tampilkan & tarik data tab pertama
-        // (Progress Planning). ini cara tercepat menampilkan data karena tidak ada langkah
+        // (Dashboard). ini cara tercepat menampilkan data karena tidak ada langkah
         // autentikasi/pemilihan Line yang harus dilalui dulu.
         switchTabById('dashboard', document.getElementById('nav-dashboard'));
     </script>
