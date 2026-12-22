@@ -174,6 +174,20 @@
                 </div>
             </div>
         </div>
+        <div id="tab-hamono" class="tab-pane d-none">
+            <div class="card shadow-sm border-0">
+                <div class="card-body py-2">
+                    <div class="d-flex justify-content-between align-items-center mb-2 flex-wrap gap-2">
+                        <h6 class="fw-bold mb-0"><i class="bi bi-disc"></i> Kontrol Hamono</h6>
+                        <button class="btn btn-primary btn-sm px-3 shadow-sm" onclick="fetchKontrolHamono()">
+                            <i class="bi bi-arrow-clockwise"></i> Refresh
+                        </button>
+                    </div>
+                    <div class="text-muted small mb-2">Berat terpotong digabung semua shift, dihitung sejak hamono terakhir direset.</div>
+                    <div id="hamonoTableWrap"></div>
+                </div>
+            </div>
+        </div>
         <div id="tab-dashboard" class="tab-pane">
             <div class="card shadow-sm border-0 mb-2">
                 <div class="card-body py-2">
@@ -211,6 +225,7 @@
         <a id="nav-summary" onclick="switchTabById('summary', this)"><i class="bi bi-graph-up-arrow"></i><span>Summary</span></a>
         <a id="nav-tonhour" onclick="switchTabById('tonhour', this)"><i class="bi bi-speedometer"></i><span>Ton/Jam</span></a>
         <a id="nav-pisau" onclick="switchTabById('pisau', this)"><i class="bi bi-scissors"></i><span>Pisau</span></a>
+        <a id="nav-hamono" onclick="switchTabById('hamono', this)"><i class="bi bi-disc"></i><span>Hamono</span></a>
     </nav>
 
 
@@ -246,6 +261,38 @@
         </div>
     </div>
 
+    <!-- Modal Reset Hamono: minta catatan wajib sebelum berat terpotong direset ke 0 -->
+    <div class="modal fade" id="resetHamonoModal" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered">
+            <div class="modal-content">
+                <div class="modal-header py-2">
+                    <h6 class="modal-title fw-bold mb-0"><i class="bi bi-arrow-counterclockwise"></i> Reset Hamono</h6>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+                </div>
+                <div class="modal-body">
+                    <div class="small text-muted mb-2" id="resetHamonoLabel">-</div>
+                    <label class="form-label small fw-bold">Nama Hamono (wajib, bisa diubah)</label>
+                    <input type="text" class="form-control form-control-sm mb-1" id="resetHamonoNama" autocomplete="off">
+                    <div class="text-danger small mb-2 d-none" id="resetHamonoNamaError">Nama hamono wajib diisi.</div>
+                    <label class="form-label small fw-bold">Tanggal &amp; Jam Reset (wajib)</label>
+                    <input type="datetime-local" class="form-control form-control-sm mb-1" id="resetHamonoTanggal">
+                    <div class="text-muted small mb-1">Bisa diisi mundur jika reset baru diinput di hari lain. Berat dihitung sejak waktu ini.</div>
+                    <div class="text-danger small mb-2 d-none" id="resetHamonoTanggalError">Tanggal reset wajib diisi dan tidak boleh di masa depan.</div>
+                    <label class="form-label small fw-bold">Kode Admin (wajib)</label>
+                    <input type="password" inputmode="numeric" class="form-control form-control-sm mb-1" id="resetHamonoAdminPin" placeholder="Masukkan kode Admin" autocomplete="off">
+                    <div class="text-danger small mb-2 d-none" id="resetHamonoPinError">Kode Admin wajib diisi.</div>
+                    <label class="form-label small fw-bold">Catatan Reset (wajib)</label>
+                    <textarea class="form-control form-control-sm" id="resetHamonoCatatan" rows="3" placeholder="Contoh: Ganti hamono baru SN-1234, hamono lama sudah aus"></textarea>
+                    <div class="text-danger small mt-1 d-none" id="resetHamonoError">Catatan wajib diisi.</div>
+                </div>
+                <div class="modal-footer py-2">
+                    <button type="button" class="btn btn-outline-secondary btn-sm" data-bs-dismiss="modal">Batal</button>
+                    <button type="button" class="btn btn-primary btn-sm" onclick="submitResetHamono()">Konfirmasi Reset</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
     <!-- Bootstrap JS -->
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
     <!-- QR Scanner Library dihapus -- versi Leader tidak butuh scan QR/Input Data -->
@@ -266,6 +313,7 @@
             if (tabId === 'summary') initSummaryReport();
             if (tabId === 'tonhour') initTonHourReport();
             if (tabId === 'pisau') initKontrolPisau();
+            if (tabId === 'hamono') initKontrolHamono();
             if (tabId === 'dashboard') initDashboard();
         }
 
@@ -684,6 +732,185 @@
                         fetchKontrolPisau();
                     } else {
                         alert(res.message || 'Gagal mereset pisau.');
+                    }
+                } catch (e) {
+                    alert('Gagal memproses respon server.');
+                }
+            })
+            .catch(() => alert('Gagal terhubung ke server.'));
+        }
+
+        // ================== TAB: KONTROL HAMONO ==================
+        // Total berat terpotong per hamono, digabung SEMUA SHIFT jadi satu angka berjalan (bukan
+        // dipecah shift 1/2 seperti Summary Report). Backend yang menghitung SUM(berat) dari data
+        // mentah, difilter Line = X DAN tanggal/waktu >= waktu reset terakhir hamono itu. Reset TIDAK
+        // menghapus data produksi mentah -- cuma menggeser "jendela hitung" ke waktu reset baru, jadi
+        // histori produksi tetap utuh dan bisa dipakai lagi kalau perlu audit.
+        let resetHamonoTarget = null; // { id_hamono, nama_hamono, line } -- diisi saat modal reset dibuka
+
+        function initKontrolHamono() {
+            fetchKontrolHamono();
+        }
+
+        function fetchKontrolHamono() {
+            document.getElementById('hamonoTableWrap').innerHTML = `<div class="text-center text-secondary py-4"><div class="spinner-border spinner-border-sm text-primary mb-2"></div><br>Memuat data...</div>`;
+
+            fetch(GAS_URL, {
+                method: 'POST',
+                body: JSON.stringify({ action: 'getKontrolHamono' })
+            })
+            .then(res => res.text())
+            .then(text => {
+                try {
+                    const res = JSON.parse(text);
+                    if (res.status === 'success') {
+                        renderKontrolHamonoTable(res.data || []);
+                    } else {
+                        document.getElementById('hamonoTableWrap').innerHTML = `<div class="alert alert-danger mb-0">${escHtml(res.message || 'Gagal memuat data.')}</div>`;
+                    }
+                } catch (e) {
+                    document.getElementById('hamonoTableWrap').innerHTML = `<div class="alert alert-danger mb-0">Gagal memproses respon server: ${escHtml(e.message)}</div>`;
+                }
+            })
+            .catch(() => {
+                document.getElementById('hamonoTableWrap').innerHTML = `<div class="alert alert-danger mb-0">Gagal terhubung ke server.</div>`;
+            });
+        }
+
+        // Lama waktu sejak reset terakhir, dalam kalender: mis. "2 bulan 14 hari yang lalu".
+        function hamonoElapsedText(lastReset) {
+            const m = String(lastReset || '').match(/^(\d{4})-(\d{2})-(\d{2})/);
+            if (!m) return '';
+            const start = new Date(+m[1], +m[2] - 1, +m[3]);
+            const now = new Date();
+            const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+            if (today < start) return '';
+            const addMonths = (d, n) => {
+                const y = d.getFullYear(), mo = d.getMonth() + n;
+                const last = new Date(y, mo + 1, 0).getDate();
+                return new Date(y, mo, Math.min(d.getDate(), last));
+            };
+            let months = (today.getFullYear() - start.getFullYear()) * 12 + (today.getMonth() - start.getMonth());
+            if (addMonths(start, months) > today) months--;
+            const days = Math.round((today - addMonths(start, months)) / 86400000);
+            const years = Math.floor(months / 12), mon = months % 12;
+            const parts = [];
+            if (years) parts.push(years + ' tahun');
+            if (mon) parts.push(mon + ' bulan');
+            if (days) parts.push(days + ' hari');
+            return parts.length ? parts.join(' ') + ' yang lalu' : 'Hari ini';
+        }
+
+        function renderKontrolHamonoTable(rows) {
+            const el = document.getElementById('hamonoTableWrap');
+            if (!rows.length) {
+                el.innerHTML = `<div class="text-center text-muted py-3">Belum ada data hamono. Tambahkan daftar hamono di sheet <b>Kontrol_Hamono</b>.</div>`;
+                return;
+            }
+            const sorted = rows.slice().sort((a, b) =>
+                (a.line || '').localeCompare(b.line || '') || (a.nama_hamono || '').localeCompare(b.nama_hamono || '')
+            );
+            const bodyRows = sorted.map(r => {
+                const total = Number(r.total_berat) || 0;
+                const idHamonoJson = escHtml(JSON.stringify(r.id_hamono));
+                return `
+                    <tr>
+                        <td class="fw-bold text-nowrap">${escHtml(r.line)}</td>
+                        <td class="text-nowrap">${escHtml(r.nama_hamono)}</td>
+                        <td class="text-center">${fmtNum(total)}</td>
+                        <td class="text-nowrap small">${r.last_reset_at ? formatTanggalIndo(String(r.last_reset_at).slice(0, 10)) + (hamonoElapsedText(r.last_reset_at) ? `<div class="text-muted">${escHtml(hamonoElapsedText(r.last_reset_at))}</div>` : '') : '-'}</td>
+                        <td class="small">${escHtml(r.catatan_terakhir || '-')}</td>
+                        <td class="text-center text-nowrap">
+                            <button class="btn btn-outline-primary btn-sm" onclick='openResetHamonoModal(${idHamonoJson}, ${escHtml(JSON.stringify(r.nama_hamono))}, ${escHtml(JSON.stringify(r.line))})'>
+                                <i class="bi bi-arrow-counterclockwise"></i> Reset
+                            </button>
+                        </td>
+                    </tr>`;
+            }).join('');
+
+            el.innerHTML = `
+                <div class="table-responsive pisau-scroll-wrap">
+                    <table class="table table-bordered align-middle table-sm mb-0">
+                        <thead class="table-light">
+                            <tr>
+                                <th>Line</th>
+                                <th>Hamono</th>
+                                <th class="text-center">Berat Terpotong (kg)</th>
+                                <th>Terakhir Reset</th>
+                                <th>Catatan Terakhir</th>
+                                <th class="text-center">Aksi</th>
+                            </tr>
+                        </thead>
+                        <tbody>${bodyRows}</tbody>
+                    </table>
+                </div>`;
+        }
+
+        function openResetHamonoModal(idHamono, namaHamono, line) {
+            resetHamonoTarget = { id_hamono: idHamono, nama_hamono: namaHamono, line: line };
+            document.getElementById('resetHamonoLabel').innerText = `${line} - ${namaHamono}`;
+            document.getElementById('resetHamonoCatatan').value = '';
+            document.getElementById('resetHamonoAdminPin').value = '';
+            document.getElementById('resetHamonoNama').value = namaHamono || '';
+            const nowD = new Date();
+            const pad = n => String(n).padStart(2, '0');
+            const nowStr = `${nowD.getFullYear()}-${pad(nowD.getMonth() + 1)}-${pad(nowD.getDate())}T${pad(nowD.getHours())}:${pad(nowD.getMinutes())}`;
+            const tglEl = document.getElementById('resetHamonoTanggal');
+            tglEl.max = nowStr;
+            tglEl.value = nowStr;
+            ['resetHamonoError', 'resetHamonoPinError', 'resetHamonoNamaError', 'resetHamonoTanggalError'].forEach(id => document.getElementById(id).classList.add('d-none'));
+            new bootstrap.Modal(document.getElementById('resetHamonoModal')).show();
+        }
+
+        function submitResetHamono() {
+            if (!resetHamonoTarget) return;
+            const catatan = document.getElementById('resetHamonoCatatan').value.trim();
+            const adminPin = document.getElementById('resetHamonoAdminPin').value.trim();
+
+            const namaBaru = document.getElementById('resetHamonoNama').value.trim();
+            const tanggalReset = document.getElementById('resetHamonoTanggal').value;
+
+            let hasError = false;
+            if (!namaBaru) {
+                document.getElementById('resetHamonoNamaError').classList.remove('d-none');
+                hasError = true;
+            } else {
+                document.getElementById('resetHamonoNamaError').classList.add('d-none');
+            }
+            const tglDate = tanggalReset ? new Date(tanggalReset) : null;
+            if (!tglDate || isNaN(tglDate.getTime()) || tglDate.getTime() > Date.now() + 60000) {
+                document.getElementById('resetHamonoTanggalError').classList.remove('d-none');
+                hasError = true;
+            } else {
+                document.getElementById('resetHamonoTanggalError').classList.add('d-none');
+            }
+            if (!adminPin) {
+                document.getElementById('resetHamonoPinError').classList.remove('d-none');
+                hasError = true;
+            } else {
+                document.getElementById('resetHamonoPinError').classList.add('d-none');
+            }
+            if (!catatan) {
+                document.getElementById('resetHamonoError').classList.remove('d-none');
+                hasError = true;
+            } else {
+                document.getElementById('resetHamonoError').classList.add('d-none');
+            }
+            if (hasError) return;
+
+            fetch(GAS_URL, {
+                method: 'POST',
+                body: JSON.stringify({ action: 'resetKontrolHamono', id_hamono: resetHamonoTarget.id_hamono, catatan: catatan, admin_pin: adminPin, nama_hamono: namaBaru, reset_at: tanggalReset })
+            })
+            .then(res => res.text())
+            .then(text => {
+                try {
+                    const res = JSON.parse(text);
+                    if (res.status === 'success') {
+                        bootstrap.Modal.getInstance(document.getElementById('resetHamonoModal')).hide();
+                        fetchKontrolHamono();
+                    } else {
+                        alert(res.message || 'Gagal mereset hamono.');
                     }
                 } catch (e) {
                     alert('Gagal memproses respon server.');
